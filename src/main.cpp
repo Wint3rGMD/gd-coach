@@ -1,46 +1,155 @@
 #include <Geode/Geode.hpp>
+#include <Geode/ui/Popup.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 using namespace geode::prelude;
 
-static std::string coach() {
-    return Mod::get()->getSettingValue<std::string>("coach");
+static const char* NAMES[] = {"Scratch", "The Mechanic", "Shopkeeper"};
+static const int FACES[] = {8, 37, 5};
+static const char* INTROS[] = {"Me? Coach YOU? Fine. Don't waste my time.",
+    "I like fixing things. Even your timing.",
+    "Welcome! This advice is free, for once."};
+
+static std::vector<float> s_presses, s_best, s_deaths;
+static float s_reach = 0.f;
+static std::string s_tip;
+static int s_count = 0;
+
+static int coachIndex() {
+    auto c = Mod::get()->getSettingValue<std::string>("coach");
+    return c == NAMES[1] ? 1 : c == NAMES[2] ? 2 : 0;
 }
 
-static std::string tipFor(int percent) {
-    std::string c = coach();
-    int stage = percent < 30 ? 0 : percent < 80 ? 1 : 2;
-    if (c == "The Mechanic") {
-        const char* t[] = {"Early crash. Check your click timing.",
-            "Practice mode this part, piece by piece.",
-            "So close. Keep the same rhythm to the end."};
-        return t[stage];
+static void say(std::string const& text) {
+    int i = coachIndex();
+    auto line = DialogObject::create(NAMES[i], text, FACES[i], 1.f, false,
+        ccColor3B{255, 200, 0});
+    auto dialog = DialogLayer::create(line, 2);
+    dialog->addToMainScene();
+    dialog->animateInRandomSide();
+}
+
+static std::string makeTip(PlayerObject* p, float x, int percent) {
+    const char* openers[3][3] = {
+        {"Ugh, again?", "I saw that.", "Listen up."},
+        {"Let's diagnose it.", "I checked the parts.", "Here's the fault."},
+        {"Don't worry, friend.", "I was watching.", "Here's a freebie."}};
+    int n = ++s_count;
+    int same = 0;
+    for (float d : s_deaths) if (std::abs(d - x) < 60.f) same++;
+
+    float mine = -1000.f;
+    for (float v : s_presses) if (v <= x) mine = v;
+
+    std::string advice;
+    if (s_reach > x + 60.f && x - mine < 200.f) {
+        float good = -1000.f;
+        for (float v : s_best)
+            if (std::abs(v - mine) < std::abs(good - mine)) good = v;
+        float diff = mine - good;
+        if (std::abs(diff) > 90.f) advice = "You clicked where you didn't on your best run. Hold back there.";
+        else if (diff < -6.f) advice = "You clicked earlier than on your best run. Wait a tiny bit longer.";
+        else if (diff > 6.f) advice = "You clicked later than on your best run. Go a tiny bit sooner.";
+        else advice = "That click matched your best run, so check the one after it.";
+    } else if (p->m_isShip) advice = n % 2 ? "Ship: use short taps and stay near the middle." : "Ship: start turning before the gap, not inside it.";
+    else if (p->m_isDart) advice = n % 2 ? "Wave: keep an even tapping rhythm." : "Wave: aim for the center of the gap.";
+    else if (p->m_isBall) advice = "Ball: look where you'll land before you switch.";
+    else if (p->m_isBird) advice = "UFO: space your taps and don't panic click.";
+    else if (p->m_isRobot) advice = "Robot: how long you hold sets your height.";
+    else if (p->m_isSpider) advice = "Spider: it's instant, so click once you're past the danger.";
+    else if (p->m_isSwing) advice = "Swing: tap early, it takes a moment to turn around.";
+    else advice = n % 2 ? "Cube: listen for the beat your click lands on." : "Cube: watch the spot you take off from.";
+
+    std::string memory = same > 2
+        ? fmt::format("That's {} deaths around {}%. ", same, percent)
+        : fmt::format("Died at {}%. ", percent);
+    return std::string(openers[coachIndex()][n % 3]) + " " + memory + advice;
+}
+
+class $modify(GJBaseGameLayer) {
+    void handleButton(bool down, int button, bool isPlayer1) {
+        if (down && button == 1 && isPlayer1 && PlayLayer::get() && m_player1)
+            s_presses.push_back(m_player1->getPositionX());
+        GJBaseGameLayer::handleButton(down, button, isPlayer1);
     }
-    if (c == "Shopkeeper") {
-        const char* t[] = {"Warm up first, no rush.",
-            "Nice progress. Listen to the music for timing.",
-            "Deep breath. Play the ending like any other part."};
-        return t[stage];
+};
+
+class $modify(PlayLayer) {
+    struct Fields { bool counted = false; };
+
+    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+        s_presses.clear(); s_best.clear(); s_deaths.clear();
+        s_reach = 0.f; s_tip.clear();
+        return PlayLayer::init(level, useReplay, dontCreateObjects);
     }
-    const char* t[] = {"Already? Watch the first jumps!",
-        "Not bad. Learn what killed you.",
-        "DON'T choke now!"};
-    return t[stage];
-}
+    void resetLevel() {
+        s_presses.clear();
+        m_fields->counted = false;
+        PlayLayer::resetLevel();
+    }
+    void destroyPlayer(PlayerObject* player, GameObject* object) {
+        PlayLayer::destroyPlayer(player, object);
+        if (object == m_anticheatSpike || !player->m_isDead || m_fields->counted) return;
+        m_fields->counted = true;
+        float x = player->getPositionX();
+        s_deaths.push_back(x);
+        s_tip = makeTip(player, x, this->getCurrentPercentInt());
+        if (x > s_reach) { s_reach = x; s_best = s_presses; }
+    }
+    void levelComplete() {
+        PlayLayer::levelComplete();
+        say("GG! You beat it. Ready for a harder one?");
+    }
+};
 
-static void nextCoach() {
-    std::string c = coach();
-    std::string next = c == "Scratch" ? "The Mechanic"
-        : c == "The Mechanic" ? "Shopkeeper" : "Scratch";
-    Mod::get()->setSettingValue<std::string>("coach", next);
-    Notification::create("Coach: " + next)->show();
-}
+class CoachPicker : public Popup {
+    CCLabelBMFont* m_text = nullptr;
 
-static CCAction* fadeLater() {
-    return CCSequence::create(
-        CCDelayTime::create(2.f), CCFadeOut::create(0.5f), nullptr);
-}
+    void show_(int i) {
+        m_text->setString(fmt::format("{}: {}", NAMES[i], INTROS[i]).c_str());
+        m_text->limitLabelWidth(320.f, 0.45f, 0.1f);
+    }
+    bool init() {
+        if (!Popup::init(360.f, 220.f)) return false;
+        this->setTitle("Choose Your Coach");
+        m_text = CCLabelBMFont::create("", "bigFont.fnt");
+        m_text->setPosition({180.f, 165.f});
+        m_mainLayer->addChild(m_text);
+        for (int i = 0; i < 3; i++) {
+            auto face = CCSprite::create(fmt::format("dialogIcon_{:03}.png", FACES[i]).c_str());
+            face->setScale(70.f / face->getContentSize().height);
+            auto item = CCMenuItemSpriteExtra::create(face, this,
+                menu_selector(CoachPicker::onPick));
+            item->setTag(i);
+            item->setPosition({80.f + i * 100.f, 105.f});
+            m_buttonMenu->addChild(item);
+            auto name = CCLabelBMFont::create(NAMES[i], "goldFont.fnt");
+            name->setPosition({80.f + i * 100.f, 55.f});
+            name->limitLabelWidth(90.f, 0.55f, 0.1f);
+            m_mainLayer->addChild(name);
+        }
+        auto done = CCMenuItemSpriteExtra::create(ButtonSprite::create("Choose Coach"),
+            this, menu_selector(CoachPicker::onClose));
+        done->setPosition({180.f, 25.f});
+        m_buttonMenu->addChild(done);
+        show_(coachIndex());
+        return true;
+    }
+    void onPick(CCObject* sender) {
+        int i = sender->getTag();
+        Mod::get()->setSettingValue<std::string>("coach", NAMES[i]);
+        show_(i);
+    }
+public:
+    static CoachPicker* create() {
+        auto ret = new CoachPicker();
+        if (ret->init()) { ret->autorelease(); return ret; }
+        delete ret;
+        return nullptr;
+    }
+};
 
 class $modify(CoachMenuLayer, MenuLayer) {
     bool init() {
@@ -52,56 +161,19 @@ class $modify(CoachMenuLayer, MenuLayer) {
         this->addChild(menu);
         return true;
     }
-    void onCoach(CCObject*) { nextCoach(); }
+    void onCoach(CCObject*) { CoachPicker::create()->show(); }
 };
 
 class $modify(CoachPauseLayer, PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
-        auto button = CCMenuItemSpriteExtra::create(ButtonSprite::create("Coach"),
-            this, menu_selector(CoachPauseLayer::onCoach));
+        auto button = CCMenuItemSpriteExtra::create(ButtonSprite::create("Tip"),
+            this, menu_selector(CoachPauseLayer::onTip));
         auto menu = CCMenu::createWithItem(button);
         menu->setPosition({45.f, 30.f});
         this->addChild(menu, 10);
     }
-    void onCoach(CCObject*) { nextCoach(); }
-};
-
-class $modify(PlayLayer) {
-    void destroyPlayer(PlayerObject* player, GameObject* object) {
-        PlayLayer::destroyPlayer(player, object);
-        if (object == m_anticheatSpike || !player->m_isDead) return;
-
-        m_uiLayer->removeChildByID("coach-tip"_spr);
-        m_uiLayer->removeChildByID("coach-face"_spr);
-        auto size = CCDirector::get()->getWinSize();
-        std::string text = coach() + ": " + tipFor(this->getCurrentPercentInt());
-
-        auto label = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
-        label->setPosition({size.width / 2 + 20.f, 30.f});
-        label->limitLabelWidth(size.width - 120.f, 0.45f, 0.1f);
-        label->setID("coach-tip"_spr);
-        label->runAction(fadeLater());
-        m_uiLayer->addChild(label);
-
-        int portrait = Mod::get()->getSettingValue<int64_t>("portrait");
-        auto frame = fmt::format("dialogIcon_{:03}.png", portrait);
-        if (auto face = CCSprite::createWithSpriteFrameName(frame.c_str())) {
-            face->setScale(0.45f);
-            face->setPosition({35.f, 35.f});
-            face->setID("coach-face"_spr);
-            face->runAction(fadeLater());
-            m_uiLayer->addChild(face);
-        }
-    }
-
-    void levelComplete() {
-        PlayLayer::levelComplete();
-        int portrait = Mod::get()->getSettingValue<int64_t>("portrait");
-        auto line = DialogObject::create(coach(), "GG! You beat it. Ready for a harder one?",
-            portrait, 1.f, false, ccColor3B{255, 200, 0});
-        auto dialog = DialogLayer::create(line, 2);
-        dialog->addToMainScene();
-        dialog->animateInRandomSide();
+    void onTip(CCObject*) {
+        say(s_tip.empty() ? "Die once, then ask me." : s_tip);
     }
 };
