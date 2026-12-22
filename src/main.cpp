@@ -1,5 +1,7 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/MenuLayer.hpp>
+#include <Geode/modify/PauseLayer.hpp>
 using namespace geode::prelude;
 
 static std::string coach() {
@@ -27,22 +29,70 @@ static std::string tipFor(int percent) {
     return t[stage];
 }
 
+static void nextCoach() {
+    std::string c = coach();
+    std::string next = c == "Scratch" ? "The Mechanic"
+        : c == "The Mechanic" ? "Shopkeeper" : "Scratch";
+    Mod::get()->setSettingValue<std::string>("coach", next);
+    Notification::create("Coach: " + next)->show();
+}
+
+static CCAction* fadeLater() {
+    return CCSequence::create(
+        CCDelayTime::create(2.f), CCFadeOut::create(0.5f), nullptr);
+}
+
+class $modify(CoachMenuLayer, MenuLayer) {
+    bool init() {
+        if (!MenuLayer::init()) return false;
+        auto button = CCMenuItemSpriteExtra::create(ButtonSprite::create("Coach"),
+            this, menu_selector(CoachMenuLayer::onCoach));
+        auto menu = CCMenu::createWithItem(button);
+        menu->setPosition({45.f, CCDirector::get()->getWinSize().height / 2});
+        this->addChild(menu);
+        return true;
+    }
+    void onCoach(CCObject*) { nextCoach(); }
+};
+
+class $modify(CoachPauseLayer, PauseLayer) {
+    void customSetup() {
+        PauseLayer::customSetup();
+        auto button = CCMenuItemSpriteExtra::create(ButtonSprite::create("Coach"),
+            this, menu_selector(CoachPauseLayer::onCoach));
+        auto menu = CCMenu::createWithItem(button);
+        menu->setPosition({45.f, 30.f});
+        this->addChild(menu, 10);
+    }
+    void onCoach(CCObject*) { nextCoach(); }
+};
+
 class $modify(PlayLayer) {
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         PlayLayer::destroyPlayer(player, object);
         if (object == m_anticheatSpike || !player->m_isDead) return;
 
         m_uiLayer->removeChildByID("coach-tip"_spr);
-        int percent = this->getCurrentPercentInt();
-        std::string text = coach() + ": " + tipFor(percent);
-        auto label = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
+        m_uiLayer->removeChildByID("coach-face"_spr);
         auto size = CCDirector::get()->getWinSize();
-        label->setPosition({size.width / 2, 30.f});
-        label->limitLabelWidth(size.width - 40.f, 0.45f, 0.1f);
+        std::string text = coach() + ": " + tipFor(this->getCurrentPercentInt());
+
+        auto label = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
+        label->setPosition({size.width / 2 + 20.f, 30.f});
+        label->limitLabelWidth(size.width - 120.f, 0.45f, 0.1f);
         label->setID("coach-tip"_spr);
-        label->runAction(CCSequence::create(
-            CCDelayTime::create(2.f), CCFadeOut::create(0.5f), nullptr));
+        label->runAction(fadeLater());
         m_uiLayer->addChild(label);
+
+        int portrait = Mod::get()->getSettingValue<int64_t>("portrait");
+        auto frame = fmt::format("dialogIcon_{:03}.png", portrait);
+        if (auto face = CCSprite::createWithSpriteFrameName(frame.c_str())) {
+            face->setScale(0.45f);
+            face->setPosition({35.f, 35.f});
+            face->setID("coach-face"_spr);
+            face->runAction(fadeLater());
+            m_uiLayer->addChild(face);
+        }
     }
 
     void levelComplete() {
