@@ -79,10 +79,10 @@ class $modify(GJBaseGameLayer) {
 class $modify(PlayLayer) {
     struct Fields { bool counted = false; };
 
-    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+    bool init(GJGameLevel* level, bool dontCreateObjects) {
         s_presses.clear(); s_best.clear(); s_deaths.clear();
         s_reach = 0.f; s_tip.clear();
-        return PlayLayer::init(level, useReplay, dontCreateObjects);
+        return PlayLayer::init(level, dontCreateObjects);
     }
     void resetLevel() {
         s_presses.clear();
