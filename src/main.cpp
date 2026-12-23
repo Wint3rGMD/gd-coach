@@ -4,6 +4,7 @@
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
+#include <chrono>
 using namespace geode::prelude;
 
 static const char* NAMES[] = {"Scratch", "The Mechanic", "Shopkeeper"};
@@ -16,26 +17,51 @@ static std::vector<float> s_presses, s_best, s_deaths;
 static float s_reach = 0.f;
 static std::string s_tip;
 static int s_count = 0;
+static bool s_noclip = false, s_speed = false;
+static float s_game = 0.f, s_real = 0.f;
+static std::chrono::steady_clock::time_point s_last;
 
 static int coachIndex() {
     auto c = Mod::get()->getSettingValue<std::string>("coach");
     return c == NAMES[1] ? 1 : c == NAMES[2] ? 2 : 0;
 }
 
-static void say(std::string const& text) {
+static void say(std::string const& text, ccColor3B color = {255, 200, 0}) {
     int i = coachIndex();
-    auto line = DialogObject::create(NAMES[i], text, FACES[i], 1.f, false,
-        ccColor3B{255, 200, 0});
+    auto line = DialogObject::create(NAMES[i], text, FACES[i], 1.f, false, color);
     auto dialog = DialogLayer::create(line, 2);
     dialog->addToMainScene();
     dialog->animateInRandomSide();
 }
 
+static std::string reaction(int percent, int n) {
+    int i = coachIndex();
+    if (percent >= 90) {
+        const char* t[] = {"NO WAY. That close?! Shake out your hands.",
+            "Damn. Nearly perfect. Breathe out slowly before retrying.",
+            "Oh, friend, so close! Sip some water and relax."};
+        return t[i];
+    }
+    if (percent >= 70) {
+        const char* t[] = {"Damn, that's tough. Unclench your jaw.",
+            "Damn, that's tough. Loosen your grip a bit.",
+            "Damn, that's tough. Take three slow breaths."};
+        return t[i];
+    }
+    if (percent >= 35) {
+        const char* t[] = {"Halfway-ish. Don't get cocky.",
+            "Solid run. The machine is warming up.",
+            "Nice progress, keep it up!"};
+        return t[i];
+    }
+    const char* t[3][2] = {
+        {"Already? Really?", "That was quick."},
+        {"Early fault. Easy to fix.", "Let's check the start."},
+        {"No worries, go again.", "Everyone trips early."}};
+    return t[i][n % 2];
+}
+
 static std::string makeTip(PlayerObject* p, float x, int percent) {
-    const char* openers[3][3] = {
-        {"Ugh, again?", "I saw that.", "Listen up."},
-        {"Let's diagnose it.", "I checked the parts.", "Here's the fault."},
-        {"Don't worry, friend.", "I was watching.", "Here's a freebie."}};
     int n = ++s_count;
     int same = 0;
     for (float d : s_deaths) if (std::abs(d - x) < 60.f) same++;
@@ -65,7 +91,7 @@ static std::string makeTip(PlayerObject* p, float x, int percent) {
     std::string memory = same > 2
         ? fmt::format("That's {} deaths around {}%. ", same, percent)
         : fmt::format("Died at {}%. ", percent);
-    return std::string(openers[coachIndex()][n % 3]) + " " + memory + advice;
+    return reaction(percent, n) + " " + memory + advice;
 }
 
 class $modify(GJBaseGameLayer) {
@@ -74,24 +100,49 @@ class $modify(GJBaseGameLayer) {
             s_presses.push_back(m_player1->getPositionX());
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
     }
+    void update(float dt) {
+        if (PlayLayer::get()) {
+            auto now = std::chrono::steady_clock::now();
+            float real = std::chrono::duration<float>(now - s_last).count();
+            s_last = now;
+            if (std::abs(CCDirector::get()->getScheduler()->getTimeScale() - 1.f) > 0.01f)
+                s_speed = true;
+            if (real < 0.25f) { s_real += real; s_game += dt; }
+            if (s_real > 3.f) {
+                float ratio = s_game / s_real;
+                if (ratio > 1.1f || ratio < 0.8f) s_speed = true;
+                s_real = s_game = 0.f;
+            }
+        }
+        GJBaseGameLayer::update(dt);
+    }
 };
 
 class $modify(PlayLayer) {
     struct Fields { bool counted = false; };
 
+    static void onModify(auto& self) {
+        (void)self.setHookPriorityPre("PlayLayer::destroyPlayer", Priority::First);
+    }
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         s_presses.clear(); s_best.clear(); s_deaths.clear();
         s_reach = 0.f; s_tip.clear();
+        s_noclip = s_speed = false;
+        s_real = s_game = 0.f;
         return PlayLayer::init(level, dontCreateObjects);
     }
     void resetLevel() {
         s_presses.clear();
+        s_noclip = s_speed = false;
+        s_real = s_game = 0.f;
         m_fields->counted = false;
         PlayLayer::resetLevel();
     }
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         PlayLayer::destroyPlayer(player, object);
-        if (object == m_anticheatSpike || !player->m_isDead || m_fields->counted) return;
+        if (object == m_anticheatSpike) return;
+        if (!player->m_isDead) { s_noclip = true; return; }
+        if (m_fields->counted) return;
         m_fields->counted = true;
         float x = player->getPositionX();
         s_deaths.push_back(x);
@@ -100,7 +151,15 @@ class $modify(PlayLayer) {
     }
     void levelComplete() {
         PlayLayer::levelComplete();
-        say("GG! You beat it. Ready for a harder one?");
+        if (!s_noclip && !s_speed) {
+            say("GG! You beat it. Ready for a harder one?");
+            return;
+        }
+        const char* t[] = {"Seriously? {}? That one doesn't count.",
+            "I can hear it: {}. I'm disappointed.",
+            "Oh... {}? I expected better, friend."};
+        std::string hack = s_noclip ? "noclip" : "speedhack";
+        say(fmt::format(fmt::runtime(t[coachIndex()]), hack), {255, 80, 80});
     }
 };
 
